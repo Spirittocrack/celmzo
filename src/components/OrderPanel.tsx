@@ -1,0 +1,728 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import React, { useEffect, useMemo, useState } from 'react';
+import { HelpCircle } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
+import { MacroModalViewId, MacroMonitorWidget } from './MacroMonitorWidget';
+import {
+  MAKER_FEE_RATE,
+  TAKER_FEE_RATE,
+  computeAvailableBalance,
+  computeLiquidationPrice,
+  getPendingReduceOnlySize,
+} from '../engine/matchingEngine';
+import { MarginMode, OrderSide, OrderType, ReplaySession } from '../types/trading';
+import {
+  floorAssetQty,
+  formatAssetPrice,
+  formatAssetQty,
+  getAssetSpec,
+} from '../data/assets';
+import { formatUSDT } from '../utils/format';
+
+export interface OrderPrefillRequest {
+  seq: number;
+  side: OrderSide;
+  entryPrice?: number;
+  takeProfit?: number;
+  stopLoss?: number;
+}
+
+type OrderSizeUnit = 'USDT' | 'BASE';
+
+interface OrderPanelProps {
+  session: ReplaySession;
+  markPrice: number;
+  currentClock: number;
+  widthPx: number;
+  isMobileSheet?: boolean;
+  newsPopupEnabled: boolean;
+  onToggleNewsPopup: () => void;
+  disabled: boolean;
+  prefillOrder?: OrderPrefillRequest | null;
+  onInspectMacro: (viewId: MacroModalViewId) => void;
+  onChangeMarginMode: (mode: MarginMode) => string | undefined;
+  onSubmitMarket: (params: {
+    side: OrderSide;
+    size: number;
+    leverage: number;
+    takeProfit?: number;
+    stopLoss?: number;
+    reduceOnly?: boolean;
+  }) => string | undefined;
+  onSubmitLimit: (params: {
+    side: OrderSide;
+    price: number;
+    size: number;
+    leverage: number;
+    takeProfit?: number;
+    stopLoss?: number;
+    reduceOnly?: boolean;
+  }) => string | undefined;
+}
+
+const LEVERAGE_TICKS = [1, 3, 5, 10, 25, 50, 100];
+const SLIDER_MAX = 600; // 6 equal visual segments (10x sits at exact 50% center, linear within every segment)
+
+function leverageToSlider(lev: number): number {
+  const clamped = Math.max(1, Math.min(100, lev));
+  const segCount = LEVERAGE_TICKS.length - 1;
+  for (let i = 0; i < segCount; i++) {
+    const a = LEVERAGE_TICKS[i];
+    const b = LEVERAGE_TICKS[i + 1];
+    if (clamped <= b) {
+      const frac = (clamped - a) / (b - a);
+      return Math.round(((i + frac) / segCount) * SLIDER_MAX);
+    }
+  }
+  return SLIDER_MAX;
+}
+
+function sliderToLeverage(pos: number): number {
+  const clampedPos = Math.max(0, Math.min(SLIDER_MAX, pos));
+  const segCount = LEVERAGE_TICKS.length - 1;
+  const scaled = (clampedPos / SLIDER_MAX) * segCount;
+  const i = Math.min(segCount - 1, Math.floor(scaled));
+  const frac = scaled - i;
+  const a = LEVERAGE_TICKS[i];
+  const b = LEVERAGE_TICKS[i + 1];
+  return Math.max(1, Math.min(100, Math.round(a + frac * (b - a))));
+}
+
+export const OrderPanel: React.FC<OrderPanelProps> = ({
+  session,
+  markPrice,
+  currentClock,
+  widthPx,
+  isMobileSheet = false,
+  newsPopupEnabled,
+  onToggleNewsPopup,
+  disabled,
+  prefillOrder,
+  onInspectMacro,
+  onChangeMarginMode,
+  onSubmitMarket,
+  onSubmitLimit,
+}) => {
+  const { tr } = useI18n();
+  const assetSpec = getAssetSpec(session.symbol);
+  const priceDec = assetSpec.priceDecimals;
+  const [orderType, setOrderType] = useState<OrderType>('MARKET');
+  const [leverage, setLeverage] = useState<number>(session.position?.leverage ?? 10);
+  const [limitPriceStr, setLimitPriceStr] = useState<string>('');
+  const [sizeUnit, setSizeUnit] = useState<OrderSizeUnit>(() => {
+    try {
+      const saved = localStorage.getItem('trader_trainer_size_unit');
+      if (saved === 'USDT' || saved === 'BASE') return saved;
+    } catch {
+      // ignore
+    }
+    return 'USDT';
+  });
+  const [sizeInputStr, setSizeInputStr] = useState<string>('');
+  const [activePct, setActivePct] = useState<number | null>(null);
+  const [withTpSl, setWithTpSl] = useState<boolean>(false);
+  const [tpStr, setTpStr] = useState<string>('');
+  const [slStr, setSlStr] = useState<string>('');
+  const [reduceOnly, setReduceOnly] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Sync from on-chart R:R tool "Fill Order" action
+  useEffect(() => {
+    if (!prefillOrder) return;
+    setReduceOnly(false);
+    setErrorMsg(null);
+    if (prefillOrder.entryPrice && prefillOrder.entryPrice > 0) {
+      const diffPct =
+        markPrice > 0 ? Math.abs(prefillOrder.entryPrice - markPrice) / markPrice : 1;
+      if (diffPct > 0.001) {
+        setOrderType('LIMIT');
+        setLimitPriceStr(prefillOrder.entryPrice.toFixed(priceDec));
+      } else {
+        setOrderType('MARKET');
+      }
+    }
+    if (prefillOrder.takeProfit || prefillOrder.stopLoss) {
+      setWithTpSl(true);
+      setTpStr(prefillOrder.takeProfit ? prefillOrder.takeProfit.toFixed(priceDec) : '');
+      setSlStr(prefillOrder.stopLoss ? prefillOrder.stopLoss.toFixed(priceDec) : '');
+    }
+  }, [prefillOrder?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const marginMode: MarginMode = session.marginMode ?? 'ISOLATED';
+  const availableBalance = useMemo(() => computeAvailableBalance(session), [session]);
+  const execPrice =
+    orderType === 'LIMIT' && parseFloat(limitPriceStr) > 0 ? parseFloat(limitPriceStr) : markPrice;
+
+  const rawInputNum = parseFloat(sizeInputStr) > 0 ? parseFloat(sizeInputStr) : 0;
+  const maxReduceOnlyBtc = useMemo(() => {
+    if (!reduceOnly || !session.position) return 0;
+    const pending = getPendingReduceOnlySize(session);
+    return Math.max(0, Number((session.position.size - pending).toFixed(6)));
+  }, [reduceOnly, session]);
+
+  const sizeBtc = useMemo(() => {
+    if (rawInputNum <= 0) return 0;
+    if (sizeUnit === 'BASE') return rawInputNum;
+    if (execPrice <= 0) return 0;
+    if (reduceOnly && activePct === 100 && maxReduceOnlyBtc > 0) {
+      return maxReduceOnlyBtc;
+    }
+    return floorAssetQty(rawInputNum / execPrice, session.symbol);
+  }, [rawInputNum, sizeUnit, execPrice, reduceOnly, activePct, maxReduceOnlyBtc, session.symbol]);
+
+  const notionalUsdt = sizeUnit === 'USDT' ? rawInputNum : sizeBtc * execPrice;
+  const estMargin = leverage > 0 ? (sizeBtc * execPrice) / leverage : 0;
+  const feeRate = orderType === 'LIMIT' ? MAKER_FEE_RATE : TAKER_FEE_RATE;
+  const estFee = sizeBtc * execPrice * feeRate;
+
+  const handleToggleSizeUnit = (nextUnit: OrderSizeUnit) => {
+    if (nextUnit === sizeUnit) return;
+    setErrorMsg(null);
+    if (rawInputNum > 0 && execPrice > 0) {
+      if (nextUnit === 'USDT') {
+        setSizeInputStr((sizeBtc * execPrice).toFixed(2));
+      } else {
+        setSizeInputStr(sizeBtc > 0 ? formatAssetQty(sizeBtc, session.symbol) : '');
+      }
+    }
+    setSizeUnit(nextUnit);
+    try {
+      localStorage.setItem('trader_trainer_size_unit', nextUnit);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSwitchMode = (mode: MarginMode) => {
+    setErrorMsg(null);
+    const err = onChangeMarginMode(mode);
+    if (err) {
+      setErrorMsg(err);
+    }
+  };
+
+  const handleSelectPct = (pct: number) => {
+    setActivePct(pct);
+    setErrorMsg(null);
+    if (reduceOnly && session.position) {
+      const pending = getPendingReduceOnlySize(session);
+      const maxRem = Math.max(0, Number((session.position.size - pending).toFixed(6)));
+      const targetQty = pct >= 100 ? maxRem : floorAssetQty((maxRem * pct) / 100, session.symbol);
+      if (sizeUnit === 'USDT') {
+        setSizeInputStr(targetQty > 0 && execPrice > 0 ? (targetQty * execPrice).toFixed(2) : '');
+      } else {
+        setSizeInputStr(
+          targetQty > 0
+            ? pct >= 100
+              ? String(targetQty)
+              : formatAssetQty(targetQty, session.symbol)
+            : ''
+        );
+      }
+      return;
+    }
+    if (execPrice <= 0) return;
+    const usableForMargin = availableBalance / (1 + leverage * TAKER_FEE_RATE * 1.05);
+    const targetMargin = (usableForMargin * pct) / 100;
+    const qty = floorAssetQty((targetMargin * leverage) / execPrice, session.symbol);
+    if (sizeUnit === 'USDT') {
+      setSizeInputStr(qty > 0 ? (qty * execPrice).toFixed(2) : '');
+    } else {
+      setSizeInputStr(qty > 0 ? formatAssetQty(qty, session.symbol) : '');
+    }
+  };
+
+  const tpVal = withTpSl && parseFloat(tpStr) > 0 ? parseFloat(tpStr) : undefined;
+  const slVal = withTpSl && parseFloat(slStr) > 0 ? parseFloat(slStr) : undefined;
+
+  const handlePlace = (side: OrderSide) => {
+    setErrorMsg(null);
+    if (sizeBtc <= 0) {
+      setErrorMsg(tr('请输入下单数量或点击仓位比例快捷按钮', 'Enter order size or pick a % button'));
+      return;
+    }
+    if (orderType === 'MARKET') {
+      const err = onSubmitMarket({
+        side,
+        size: sizeBtc,
+        leverage,
+        takeProfit: tpVal,
+        stopLoss: slVal,
+        reduceOnly,
+      });
+      if (err) {
+        setErrorMsg(err);
+      } else {
+        setSizeInputStr('');
+        setActivePct(null);
+      }
+    } else {
+      const lp = parseFloat(limitPriceStr);
+      if (!(lp > 0)) {
+        setErrorMsg(tr('请输入有效的限价委托价格', 'Enter a valid limit order price'));
+        return;
+      }
+      const err = onSubmitLimit({
+        side,
+        price: lp,
+        size: sizeBtc,
+        leverage,
+        takeProfit: tpVal,
+        stopLoss: slVal,
+        reduceOnly,
+      });
+      if (err) {
+        setErrorMsg(err);
+      } else {
+        setSizeInputStr('');
+        setActivePct(null);
+      }
+    }
+  };
+
+  const tpSlPreview = useMemo(() => {
+    if (!withTpSl || execPrice <= 0 || sizeBtc <= 0) return null;
+    const tpDiff = tpVal ? Math.abs(tpVal - execPrice) * sizeBtc : null;
+    const slDiff = slVal ? Math.abs(execPrice - slVal) * sizeBtc : null;
+    const rr = tpDiff && slDiff && slDiff > 0 ? tpDiff / slDiff : null;
+    return { tpDiff, slDiff, rr };
+  }, [withTpSl, execPrice, sizeBtc, tpVal, slVal]);
+
+  const lockedOrderMargin = useMemo(
+    () => session.openOrders.reduce((acc, o) => acc + o.reservedMargin, 0),
+    [session.openOrders]
+  );
+  const crossBacking = Math.max(0, session.walletBalance - lockedOrderMargin - estFee);
+
+  const longLiq =
+    execPrice > 0
+      ? computeLiquidationPrice('LONG', execPrice, leverage, marginMode, sizeBtc, crossBacking)
+      : 0;
+  const shortLiq =
+    execPrice > 0
+      ? computeLiquidationPrice('SHORT', execPrice, leverage, marginMode, sizeBtc, crossBacking)
+      : 0;
+
+  const sliderPos = leverageToSlider(leverage);
+  const sliderFillPct = (sliderPos / SLIDER_MAX) * 100;
+  const levRiskClass = leverage >= 50 ? 'risk-high' : leverage >= 20 ? 'risk-mid' : '';
+
+  const applyLeverage = (nextLev: number) => {
+    const clamped = Math.max(1, Math.min(100, Math.round(nextLev)));
+    setLeverage(clamped);
+    setActivePct(null);
+    setErrorMsg(null);
+  };
+
+  return (
+    <aside
+      className={`order-panel ${isMobileSheet ? 'mobile-sheet-panel' : ''}`}
+      style={isMobileSheet ? { width: '100%' } : { width: `${widthPx}px` }}
+    >
+      <div className="order-panel-header">
+        <div className="margin-mode-switcher">
+          <button
+            type="button"
+            className={marginMode === 'ISOLATED' ? 'active' : ''}
+            onClick={() => handleSwitchMode('ISOLATED')}
+          >
+            {tr('逐仓', 'Isolated')}
+          </button>
+          <button
+            type="button"
+            className={marginMode === 'CROSS' ? 'active' : ''}
+            onClick={() => handleSwitchMode('CROSS')}
+          >
+            {tr('全仓', 'Cross')}
+          </button>
+          <span
+            className="mode-help-trigger"
+            tabIndex={0}
+            aria-label={tr('查看逐仓与全仓区别', 'Isolated vs Cross margin info')}
+          >
+            <HelpCircle size={13} />
+            <div className="margin-help-tooltip" role="tooltip">
+              <div>
+                {tr(
+                  '逐仓 (Isolated)：仅锁定本单保证金，极端行情强平时最多只亏光本单保证金，不影响账户其余余额。',
+                  'Isolated: Margin is locked per position. Liquidation loss is capped at this position’s margin only.'
+                )}
+              </div>
+              <div>
+                {tr(
+                  '全仓 (Cross)：账户全部可用余额共享抗风险，轻仓时强平价更远，但若不设止损死扛到底，强平会亏光全部账户余额。',
+                  'Cross: Entire available balance backs the position (further liquidation), but a full liquidation wipes the whole account.'
+                )}
+              </div>
+            </div>
+          </span>
+        </div>
+        <span className="fee-hint-tag">Maker 0.02% / Taker 0.05%</span>
+      </div>
+
+      {/* Non-Linear Piecewise-Linear Leverage Slider (1x–100x, 10x at exact 50% center) */}
+      <div className="leverage-section">
+        <div className="sec-label-row">
+          <span>{tr('合约杠杆', 'Leverage')}</span>
+          <div className="lev-stepper-box">
+            <button
+              type="button"
+              className="lev-step-btn"
+              onClick={() => applyLeverage(leverage - 1)}
+              disabled={leverage <= 1}
+              aria-label={tr('降低杠杆', 'Decrease leverage')}
+            >
+              −
+            </button>
+            <strong className={`lev-readout ${levRiskClass}`}>{leverage}x</strong>
+            <button
+              type="button"
+              className="lev-step-btn"
+              onClick={() => applyLeverage(leverage + 1)}
+              disabled={leverage >= 100}
+              aria-label={tr('提高杠杆', 'Increase leverage')}
+            >
+              +
+            </button>
+          </div>
+        </div>
+
+        <div className="lev-slider-wrap">
+          <div className="lev-rail-area">
+            <div className="lev-track-bg">
+              <div
+                className={`lev-track-fill ${levRiskClass}`}
+                style={{ width: `${sliderFillPct}%` }}
+              />
+            </div>
+            <div
+              className={`lev-custom-thumb ${levRiskClass}`}
+              style={{ left: `${sliderFillPct}%` }}
+              aria-hidden="true"
+            />
+            <input
+              type="range"
+              min={0}
+              max={SLIDER_MAX}
+              step={1}
+              value={sliderPos}
+              onChange={(e) => applyLeverage(sliderToLeverage(Number(e.target.value)))}
+              className={`lev-range-input ${levRiskClass}`}
+              aria-label="调节合约杠杆倍数"
+            />
+          </div>
+          <div className="lev-ticks-bar">
+            {LEVERAGE_TICKS.map((tk, idx) => {
+              const pct = (idx / (LEVERAGE_TICKS.length - 1)) * 100;
+              return (
+                <button
+                  type="button"
+                  key={tk}
+                  className={`lev-tick-mark ${leverage === tk ? 'active' : ''}`}
+                  style={{ left: `${pct}%` }}
+                  onClick={() => applyLeverage(tk)}
+                >
+                  <span className="lev-tick-dot" />
+                  <span>{tk}x</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Order Type Tabs */}
+      <div className="order-type-tabs">
+        <button
+          type="button"
+          className={orderType === 'MARKET' ? 'active' : ''}
+          onClick={() => {
+            setOrderType('MARKET');
+            setErrorMsg(null);
+          }}
+        >
+          {tr('市价委托', 'Market')}
+        </button>
+        <button
+          type="button"
+          className={orderType === 'LIMIT' ? 'active' : ''}
+          onClick={() => {
+            setOrderType('LIMIT');
+            if (!limitPriceStr && markPrice > 0) {
+              setLimitPriceStr(markPrice.toFixed(priceDec));
+            }
+            setErrorMsg(null);
+          }}
+        >
+          {tr('限价委托', 'Limit')}
+        </button>
+      </div>
+
+      <div className="avail-row">
+        <span>{tr('可用保证金', 'Available Margin')}</span>
+        <strong>
+          {formatUSDT(availableBalance)} {assetSpec.quoteUnit}
+        </strong>
+      </div>
+
+      {/* Limit Price Input */}
+      {orderType === 'LIMIT' ? (
+        <div className="order-field">
+          <div className="field-top">
+            <label>
+              {tr(`委托价格 (${assetSpec.quoteUnit})`, `Limit Price (${assetSpec.quoteUnit})`)}
+            </label>
+            <button
+              type="button"
+              className="link-mini-btn"
+              onClick={() => setLimitPriceStr(markPrice.toFixed(priceDec))}
+            >
+              {tr('填入最新价', 'Last')} {formatAssetPrice(markPrice, session.symbol)}
+            </button>
+          </div>
+          <input
+            type="number"
+            step="any"
+            value={limitPriceStr}
+            onChange={(e) => setLimitPriceStr(e.target.value)}
+            placeholder={tr('输入委托价', 'Enter price')}
+          />
+        </div>
+      ) : (
+        <div className="order-field">
+          <div className="field-top">
+            <label>{tr('成交价格', 'Execution Price')}</label>
+            <span className="mark-price-inline">
+              {tr('当前市价', 'Mark')} ≈ {formatAssetPrice(markPrice, session.symbol)}
+            </span>
+          </div>
+          <input
+            type="text"
+            value={tr('以当前最优市价立即成交', 'Executes immediately at mark price')}
+            disabled
+            className="disabled-market-input"
+          />
+        </div>
+      )}
+
+      {/* Quantity Input + Quote/Base Unit Switcher + Percentage Buttons */}
+      <div className="order-field">
+        <div className="field-top">
+          <div className="size-label-group">
+            <label>{sizeUnit === 'USDT' ? tr('仓位价值', 'Value') : tr('数量', 'Size')}</label>
+            <div className="size-unit-toggle" role="group" aria-label={tr('切换下单计价单位', 'Order size unit')}>
+              <button
+                type="button"
+                className={sizeUnit === 'USDT' ? 'active' : ''}
+                onClick={() => handleToggleSizeUnit('USDT')}
+              >
+                {assetSpec.quoteUnit}
+              </button>
+              <button
+                type="button"
+                className={sizeUnit === 'BASE' ? 'active' : ''}
+                onClick={() => handleToggleSizeUnit('BASE')}
+              >
+                {assetSpec.baseUnit}
+              </button>
+            </div>
+          </div>
+          <span className="notional-hint">
+            {sizeUnit === 'USDT'
+              ? `≈ ${sizeBtc > 0 ? formatAssetQty(sizeBtc, session.symbol) : (0).toFixed(assetSpec.qtyDecimals)} ${assetSpec.baseUnit}`
+              : `≈ ${formatUSDT(notionalUsdt)} ${assetSpec.quoteUnit}`}
+          </span>
+        </div>
+        <div className="size-input-wrap">
+          <input
+            type="number"
+            step="any"
+            min="0"
+            value={sizeInputStr}
+            onChange={(e) => {
+              setSizeInputStr(e.target.value);
+              setActivePct(null);
+              setErrorMsg(null);
+            }}
+            placeholder={sizeUnit === 'USDT' ? '1000.00' : (0).toFixed(assetSpec.qtyDecimals)}
+          />
+          <span className="size-input-suffix">
+            {sizeUnit === 'USDT' ? assetSpec.quoteUnit : assetSpec.baseUnit}
+          </span>
+        </div>
+        <div className="pct-slider-btns">
+          {[25, 50, 75, 100].map((pct) => (
+            <button
+              key={pct}
+              type="button"
+              className={activePct === pct ? 'active' : ''}
+              onClick={() => handleSelectPct(pct)}
+            >
+              {pct}%
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* TP / SL Toggle & Reduce-Only */}
+      <div className="tpsl-toggle-block">
+        {!reduceOnly && (
+          <label className="inline-check">
+            <input
+              type="checkbox"
+              checked={withTpSl}
+              onChange={(e) => setWithTpSl(e.target.checked)}
+            />
+            <span>{tr('止盈 / 止损 (TP/SL)', 'Take Profit / Stop Loss')}</span>
+          </label>
+        )}
+
+        {session.position && (
+          <label className="inline-check">
+            <input
+              type="checkbox"
+              checked={reduceOnly}
+              onChange={(e) => {
+                setReduceOnly(e.target.checked);
+                if (e.target.checked) setWithTpSl(false);
+              }}
+            />
+            <span>{tr('只减仓', 'Reduce-Only')}</span>
+          </label>
+        )}
+      </div>
+
+      {withTpSl && !reduceOnly && (
+        <div className="tpsl-inputs-box">
+          <div className="tpsl-grid">
+            <div>
+              <label>{tr('止盈触发价 (TP)', 'Take Profit (TP)')}</label>
+              <input
+                type="number"
+                step="any"
+                value={tpStr}
+                onChange={(e) => setTpStr(e.target.value)}
+                placeholder={tr('选填', 'Optional')}
+              />
+            </div>
+            <div>
+              <label>{tr('止损触发价 (SL)', 'Stop Loss (SL)')}</label>
+              <input
+                type="number"
+                step="any"
+                value={slStr}
+                onChange={(e) => setSlStr(e.target.value)}
+                placeholder={tr('选填', 'Optional')}
+              />
+            </div>
+          </div>
+          {tpSlPreview && (tpSlPreview.tpDiff || tpSlPreview.slDiff) && (
+            <div className="tpsl-preview-line">
+              {tpSlPreview.tpDiff !== null && (
+                <span className="text-up">
+                  {tr('预计止盈', 'Est. TP')} +{formatUSDT(tpSlPreview.tpDiff)}
+                </span>
+              )}
+              {tpSlPreview.slDiff !== null && (
+                <span className="text-down">
+                  {tr('预计止损', 'Est. SL')} -{formatUSDT(tpSlPreview.slDiff)}
+                </span>
+              )}
+              {tpSlPreview.rr !== null && (
+                <span>
+                  {tr('盈亏比', 'R:R')} {tpSlPreview.rr.toFixed(2)}:1
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {errorMsg && <div className="order-error-msg">{errorMsg}</div>}
+
+      {/* Buy Long / Sell Short Action Buttons */}
+      <div className="order-submit-btns">
+        <button
+          type="button"
+          className="btn-buy-long"
+          disabled={disabled}
+          onClick={() => handlePlace('LONG')}
+        >
+          <span>
+            {reduceOnly
+              ? tr('买入平空', 'Buy Close Short')
+              : tr('买入 / 做多', 'Buy / Long')}
+          </span>
+          <small>
+            {reduceOnly
+              ? tr('只减仓委托', 'Reduce-Only')
+              : `${tr('强平', 'Liq.')} ${
+                  marginMode === 'CROSS' && sizeBtc <= 0
+                    ? tr('输数量预估', 'Enter size')
+                    : longLiq > 0
+                      ? formatAssetPrice(longLiq, session.symbol)
+                      : tr('无强平', 'None')
+                }`}
+          </small>
+        </button>
+        <button
+          type="button"
+          className="btn-sell-short"
+          disabled={disabled}
+          onClick={() => handlePlace('SHORT')}
+        >
+          <span>
+            {reduceOnly
+              ? tr('卖出平多', 'Sell Close Long')
+              : tr('卖出 / 做空', 'Sell / Short')}
+          </span>
+          <small>
+            {reduceOnly
+              ? tr('只减仓委托', 'Reduce-Only')
+              : `${tr('强平', 'Liq.')} ${
+                  marginMode === 'CROSS' && sizeBtc <= 0
+                    ? tr('输数量预估', 'Enter size')
+                    : shortLiq > 0
+                      ? formatAssetPrice(shortLiq, session.symbol)
+                      : '--'
+                }`}
+          </small>
+        </button>
+      </div>
+
+      <div className="order-cost-summary">
+        <div>
+          <span>{tr('保证金模式', 'Margin Mode')}</span>
+          <b>
+            {marginMode === 'CROSS'
+              ? tr('全仓共享', 'Cross')
+              : tr('逐仓隔离', 'Isolated')}
+          </b>
+        </div>
+        <div>
+          <span>{tr('起始保证金', 'Initial Margin')}</span>
+          <b>
+            {formatUSDT(reduceOnly ? 0 : estMargin)} {assetSpec.quoteUnit}
+          </b>
+        </div>
+        <div>
+          <span>{tr('预估手续费', 'Est. Fee')}</span>
+          <b>
+            {formatUSDT(estFee)} {assetSpec.quoteUnit}
+          </b>
+        </div>
+      </div>
+
+      {/* Bottom-Right Macro Environment & Live Breaking Wire (desktop dock only; mobile uses top banners) */}
+      {!isMobileSheet && (
+        <MacroMonitorWidget
+          currentClock={currentClock}
+          symbol={assetSpec.symbol}
+          newsPopupEnabled={newsPopupEnabled}
+          onToggleNewsPopup={onToggleNewsPopup}
+          onInspectView={onInspectMacro}
+        />
+      )}
+    </aside>
+  );
+};

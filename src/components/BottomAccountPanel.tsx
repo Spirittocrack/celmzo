@@ -1,0 +1,793 @@
+import React, { useMemo, useState } from 'react';
+import { Bell, Crosshair, Edit3, Lock, Tag, Trash2 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
+import {
+  MAKER_FEE_RATE,
+  computeUnrealizedPnl,
+  getPendingReduceOnlySize,
+} from '../engine/matchingEngine';
+import {
+  DrawingItem,
+  MacroEvent,
+  OrderSide,
+  ReplaySession,
+} from '../types/trading';
+import {
+  floorAssetQty,
+  formatAssetPrice,
+  formatAssetQty,
+  getAssetSpec,
+} from '../data/assets';
+import {
+  formatPct,
+  formatShortUTC,
+  formatUSDT,
+  formatUTC,
+  tradeActionLabel,
+} from '../utils/format';
+
+interface BottomAccountPanelProps {
+  session: ReplaySession;
+  markPrice: number;
+  macroEvents: MacroEvent[];
+  onClosePositionPct: (pct: number) => void;
+  onPlaceLimitClose: (price: number, size: number) => string | undefined;
+  onUpdateTpSl: (tp?: number, sl?: number) => string | undefined;
+  onCancelOrder: (orderId: string) => void;
+  onCancelAllOrders: () => void;
+  onFocusTradeTime: (time: number) => void;
+  onRemoveDrawing: (id: string) => void;
+  onToggleAlertArm: (id: string) => void;
+}
+
+type BottomTab = 'POSITION' | 'ORDERS' | 'HISTORY' | 'DRAWINGS' | 'CALENDAR';
+
+export const BottomAccountPanel: React.FC<BottomAccountPanelProps> = ({
+  session,
+  markPrice,
+  macroEvents,
+  onClosePositionPct,
+  onPlaceLimitClose,
+  onUpdateTpSl,
+  onCancelOrder,
+  onCancelAllOrders,
+  onFocusTradeTime,
+  onRemoveDrawing,
+  onToggleAlertArm,
+}) => {
+  const { lang, tr } = useI18n();
+  const assetSpec = getAssetSpec(session.symbol);
+  const fmtPrice = (v: number) => formatAssetPrice(v, session.symbol);
+  const [activeTab, setActiveTab] = useState<BottomTab>('POSITION');
+
+  // TP/SL trigger modal state
+  const [editingTpSl, setEditingTpSl] = useState<boolean>(false);
+  const [tpInput, setTpInput] = useState<string>('');
+  const [slInput, setSlInput] = useState<string>('');
+  const [editError, setEditError] = useState<string | null>(null);
+
+  // Limit Close modal state
+  const [limitCloseOpen, setLimitCloseOpen] = useState<boolean>(false);
+  const [limitClosePriceStr, setLimitClosePriceStr] = useState<string>('');
+  const [limitCloseSizeStr, setLimitCloseSizeStr] = useState<string>('');
+  const [limitClosePct, setLimitClosePct] = useState<number | null>(100);
+  const [limitCloseError, setLimitCloseError] = useState<string | null>(null);
+
+  const pos = session.position;
+  const unrealizedPnl = computeUnrealizedPnl(pos, markPrice);
+  const roePct = pos && pos.margin > 0 ? (unrealizedPnl / pos.margin) * 100 : 0;
+
+  const pendingCloseSize = useMemo(() => getPendingReduceOnlySize(session), [session]);
+  const maxClosableSize = pos ? Math.max(0, Number((pos.size - pendingCloseSize).toFixed(6))) : 0;
+
+  const openEditModal = () => {
+    if (!pos) return;
+    setTpInput(pos.takeProfit ? String(pos.takeProfit) : '');
+    setSlInput(pos.stopLoss ? String(pos.stopLoss) : '');
+    setEditError(null);
+    setEditingTpSl(true);
+  };
+
+  const handleSaveTpSl = (e: React.FormEvent) => {
+    e.preventDefault();
+    const tp = parseFloat(tpInput) > 0 ? parseFloat(tpInput) : undefined;
+    const sl = parseFloat(slInput) > 0 ? parseFloat(slInput) : undefined;
+    const err = onUpdateTpSl(tp, sl);
+    if (err) {
+      setEditError(err);
+    } else {
+      setEditingTpSl(false);
+    }
+  };
+
+  const openLimitCloseModal = () => {
+    if (!pos) return;
+    const defaultTarget =
+      pos.side === 'LONG' ? markPrice * 1.01 : markPrice * 0.99;
+    setLimitClosePriceStr(defaultTarget.toFixed(assetSpec.priceDecimals));
+    const rem = Math.max(0, Number((pos.size - pendingCloseSize).toFixed(6)));
+    setLimitCloseSizeStr(rem > 0 ? String(rem) : '');
+    setLimitClosePct(rem > 0 ? 100 : null);
+    setLimitCloseError(null);
+    setLimitCloseOpen(true);
+  };
+
+  const handleSelectLimitClosePct = (pct: number) => {
+    setLimitClosePct(pct);
+    setLimitCloseError(null);
+    if (maxClosableSize <= 0) {
+      setLimitCloseSizeStr('');
+      return;
+    }
+    if (pct >= 100) {
+      setLimitCloseSizeStr(String(Number(maxClosableSize.toFixed(6))));
+      return;
+    }
+    const qty = floorAssetQty((maxClosableSize * pct) / 100, session.symbol);
+    setLimitCloseSizeStr(qty > 0 ? formatAssetQty(qty, session.symbol) : '');
+  };
+
+  const handleApplyPriceOffsetPct = (offsetPct: number) => {
+    if (markPrice <= 0) return;
+    const p = markPrice * (1 + offsetPct / 100);
+    setLimitClosePriceStr(Math.max(0.01, p).toFixed(assetSpec.priceDecimals));
+  };
+
+  const handleSubmitLimitClose = (e: React.FormEvent) => {
+    e.preventDefault();
+    const p = parseFloat(limitClosePriceStr);
+    const sz = parseFloat(limitCloseSizeStr);
+    if (!(p > 0) || !(sz > 0)) {
+      setLimitCloseError(tr('请输入有效的平仓价格与平仓数量', 'Enter valid close price and size'));
+      return;
+    }
+    const err = onPlaceLimitClose(p, sz);
+    if (err) {
+      setLimitCloseError(err);
+    } else {
+      setLimitCloseOpen(false);
+      setActiveTab('ORDERS');
+    }
+  };
+
+  const limitClosePreview = useMemo(() => {
+    if (!pos) return null;
+    const p = parseFloat(limitClosePriceStr);
+    const sz = parseFloat(limitCloseSizeStr);
+    if (!(p > 0) || !(sz > 0)) return null;
+    const dir = pos.side === 'LONG' ? 1 : -1;
+    const gross = (p - pos.entryPrice) * sz * dir;
+    const fee = p * sz * MAKER_FEE_RATE;
+    return { net: gross - fee, fee };
+  }, [pos, limitClosePriceStr, limitCloseSizeStr]);
+
+  return (
+    <section className="bottom-account-panel">
+      <div className="bottom-tabs-bar">
+        <div className="bottom-tabs-left">
+          <button
+            className={activeTab === 'POSITION' ? 'active' : ''}
+            onClick={() => setActiveTab('POSITION')}
+          >
+            {tr('当前持仓', 'Positions')} ({pos ? 1 : 0})
+          </button>
+          <button
+            className={activeTab === 'ORDERS' ? 'active' : ''}
+            onClick={() => setActiveTab('ORDERS')}
+          >
+            {tr('当前委托', 'Open Orders')} ({session.openOrders.length})
+          </button>
+          <button
+            className={activeTab === 'HISTORY' ? 'active' : ''}
+            onClick={() => setActiveTab('HISTORY')}
+          >
+            {tr('历史成交', 'Trade History')} ({session.trades.length})
+          </button>
+          <button
+            className={activeTab === 'DRAWINGS' ? 'active' : ''}
+            onClick={() => setActiveTab('DRAWINGS')}
+          >
+            {tr('画线与预警', 'Drawings')} ({session.drawings.length})
+          </button>
+          {session.calendarEnabled && (
+            <button
+              className={activeTab === 'CALENDAR' ? 'active' : ''}
+              onClick={() => setActiveTab('CALENDAR')}
+            >
+              {tr('财经日历', 'Calendar')} ({macroEvents.length})
+            </button>
+          )}
+        </div>
+
+        {activeTab === 'ORDERS' && session.openOrders.length > 0 && (
+          <button className="cancel-all-btn" onClick={onCancelAllOrders}>
+            {tr('全部撤单', 'Cancel All')}
+          </button>
+        )}
+      </div>
+
+      <div className="bottom-tab-body">
+        {/* TAB 1: CURRENT POSITION */}
+        {activeTab === 'POSITION' && (
+          <>
+            {!pos ? (
+              <div className="table-empty">
+                {tr('当前空仓，等待图表信号开仓', 'No active position — waiting for setup')}
+              </div>
+            ) : (
+              <table className="terminal-table">
+                <thead>
+                  <tr>
+                    <th>{tr('合约 / 方向', 'Contract / Side')}</th>
+                    <th>{tr('持仓数量', 'Size')}</th>
+                    <th>{tr('开仓均价', 'Entry Price')}</th>
+                    <th>{tr('当前标记价', 'Mark Price')}</th>
+                    <th>{tr('强平参考价', 'Liq. Price')}</th>
+                    <th>{tr('保证金 (模式)', 'Margin (Mode)')}</th>
+                    <th>{tr('未实现盈亏 (ROE)', 'Unrealized PnL (ROE)')}</th>
+                    <th>{tr('触发止盈 / 止损', 'TP / SL')}</th>
+                    <th>{tr('平仓操作 (限价 / 市价)', 'Close (Limit / Market)')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <span
+                        className={`side-pill ${pos.side === 'LONG' ? 'pill-long' : 'pill-short'}`}
+                      >
+                        {pos.side === 'LONG' ? tr('多', 'LONG') : tr('空', 'SHORT')} {pos.leverage}x
+                      </span>{' '}
+                      <b>{assetSpec.symbol}</b>
+                    </td>
+                    <td>
+                      {pos.size} {assetSpec.baseUnit}
+                      {pendingCloseSize > 0 && (
+                        <small className="pending-close-hint">
+                          {' '}
+                          ({tr('已挂平仓', 'Pending close')} {pendingCloseSize})
+                        </small>
+                      )}
+                    </td>
+                    <td>{fmtPrice(pos.entryPrice)}</td>
+                    <td>{fmtPrice(markPrice)}</td>
+                    <td className="text-warn">
+                      {pos.liquidationPrice > 0
+                        ? fmtPrice(pos.liquidationPrice)
+                        : tr('无强平', 'None')}
+                    </td>
+                    <td>
+                      {formatUSDT(pos.margin)} {assetSpec.quoteUnit}{' '}
+                      <span className="mode-sub-badge">
+                        {pos.marginMode === 'CROSS'
+                          ? tr('全仓', 'Cross')
+                          : tr('逐仓', 'Isolated')}
+                      </span>
+                    </td>
+                    <td className={unrealizedPnl >= 0 ? 'text-up' : 'text-down'}>
+                      <b>
+                        {formatUSDT(unrealizedPnl, true)} ({formatPct(roePct)})
+                      </b>
+                    </td>
+                    <td>
+                      <span className="text-up">
+                        {pos.takeProfit ? fmtPrice(pos.takeProfit) : '--'}
+                      </span>
+                      {' / '}
+                      <span className="text-down">
+                        {pos.stopLoss ? fmtPrice(pos.stopLoss) : '--'}
+                      </span>
+                      <button
+                        className="table-inline-btn"
+                        title={tr('修改触发式止盈止损', 'Edit TP / SL')}
+                        onClick={openEditModal}
+                      >
+                        <Edit3 size={12} /> {tr('修改', 'Edit')}
+                      </button>
+                    </td>
+                    <td>
+                      <div className="close-btn-group">
+                        <button className="limit-close-btn" onClick={openLimitCloseModal}>
+                          <Tag size={11} /> {tr('限价平仓', 'Limit Close')}
+                        </button>
+                        <button onClick={() => onClosePositionPct(50)}>
+                          {tr('市价平50%', 'Mkt 50%')}
+                        </button>
+                        <button className="danger" onClick={() => onClosePositionPct(100)}>
+                          {tr('市价全平', 'Mkt 100%')}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            )}
+          </>
+        )}
+
+        {/* TAB 2: OPEN LIMIT ORDERS */}
+        {activeTab === 'ORDERS' && (
+          <>
+            {session.openOrders.length === 0 ? (
+              <div className="table-empty">
+                {tr('当前没有未成交的限价委托', 'No open limit orders')}
+              </div>
+            ) : (
+              <table className="terminal-table">
+                <thead>
+                  <tr>
+                    <th>{tr('挂单时间 (UTC)', 'Time (UTC)')}</th>
+                    <th>{tr('委托类型 / 方向', 'Type / Side')}</th>
+                    <th>{tr('委托价格', 'Price')}</th>
+                    <th>{tr(`数量 (${assetSpec.baseUnit})`, `Size (${assetSpec.baseUnit})`)}</th>
+                    <th>{tr('冻结保证金', 'Reserved Margin')}</th>
+                    <th>{tr('预设止盈 / 止损', 'Preset TP / SL')}</th>
+                    <th>{tr('操作', 'Action')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {session.openOrders.map((o) => (
+                    <tr key={o.id}>
+                      <td>{formatShortUTC(o.createdAt)}</td>
+                      <td>
+                        <span
+                          className={`side-pill ${o.side === 'LONG' ? 'pill-long' : 'pill-short'}`}
+                        >
+                          {o.reduceOnly
+                            ? o.side === 'SHORT'
+                              ? tr('限价平多', 'Limit Close Long')
+                              : tr('限价平空', 'Limit Close Short')
+                            : `${
+                                o.side === 'LONG' ? tr('限价买多', 'Limit Long') : tr('限价卖空', 'Limit Short')
+                              } ${o.leverage}x`}
+                        </span>
+                        {o.reduceOnly && (
+                          <span className="reduce-tag">
+                            {tr('只减仓 · Maker 0.02%', 'Reduce-Only · Maker 0.02%')}
+                          </span>
+                        )}
+                      </td>
+                      <td>{fmtPrice(o.price)}</td>
+                      <td>
+                        {o.size} {assetSpec.baseUnit}
+                      </td>
+                      <td>
+                        {formatUSDT(o.reservedMargin)} {assetSpec.quoteUnit}
+                      </td>
+                      <td>
+                        {o.reduceOnly ? (
+                          '--'
+                        ) : (
+                          <>
+                            <span className="text-up">
+                              {o.takeProfit ? fmtPrice(o.takeProfit) : '--'}
+                            </span>
+                            {' / '}
+                            <span className="text-down">
+                              {o.stopLoss ? fmtPrice(o.stopLoss) : '--'}
+                            </span>
+                          </>
+                        )}
+                      </td>
+                      <td>
+                        <button
+                          className="table-inline-btn danger"
+                          onClick={() => onCancelOrder(o.id)}
+                        >
+                          {tr('撤单', 'Cancel')}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </>
+        )}
+
+        {/* TAB 3: TRADE HISTORY */}
+        {activeTab === 'HISTORY' && (
+          <>
+            {session.trades.length === 0 ? (
+              <div className="table-empty">
+                {tr('暂无历史成交明细', 'No executed trades yet')}
+              </div>
+            ) : (
+              <table className="terminal-table">
+                <thead>
+                  <tr>
+                    <th>{tr('成交时间 (UTC)', 'Time (UTC)')}</th>
+                    <th>{tr('动作', 'Action')}</th>
+                    <th>{tr('成交均价', 'Fill Price')}</th>
+                    <th>{tr('成交数量', 'Size')}</th>
+                    <th>{tr('手续费', 'Fee')}</th>
+                    <th>{tr('已实现净盈亏', 'Realized PnL')}</th>
+                    <th>{tr('账户余额', 'Balance')}</th>
+                    <th>{tr('图表复盘', 'Chart')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...session.trades].reverse().map((t) => {
+                    const isLongSide: OrderSide = t.side;
+                    return (
+                      <tr key={t.id}>
+                        <td>{formatUTC(t.time)}</td>
+                        <td>
+                          <span
+                            className={`side-pill ${
+                              isLongSide === 'LONG' ? 'pill-long' : 'pill-short'
+                            }`}
+                          >
+                            {tradeActionLabel(t.action, t.side, lang)}
+                          </span>
+                        </td>
+                        <td>{fmtPrice(t.price)}</td>
+                        <td>
+                          {t.size} {assetSpec.baseUnit}
+                        </td>
+                        <td>
+                          {formatUSDT(t.fee)} {assetSpec.quoteUnit}
+                        </td>
+                        <td
+                          className={
+                            t.realizedPnl > 0
+                              ? 'text-up'
+                              : t.realizedPnl < 0
+                                ? 'text-down'
+                                : ''
+                          }
+                        >
+                          {formatUSDT(t.realizedPnl, true)} {assetSpec.quoteUnit}
+                        </td>
+                        <td>
+                          {formatUSDT(t.balanceAfter)} {assetSpec.quoteUnit}
+                        </td>
+                        <td>
+                          <button
+                            className="table-inline-btn"
+                            onClick={() => onFocusTradeTime(t.time)}
+                          >
+                            <Crosshair size={12} /> {tr('定位K线', 'Locate')}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </>
+        )}
+
+        {/* TAB 4: DRAWINGS & PRICE ALERTS */}
+        {activeTab === 'DRAWINGS' && (
+          <>
+            {session.drawings.length === 0 ? (
+              <div className="table-empty">
+                {tr(
+                  '当前未添加画线（可使用顶栏「支撑线 / 预警线 / 趋势线 / 盈亏比」工具在图上标注）',
+                  'No drawings yet — use S/R Line, Alert Line, Trendline, or R:R tools from the toolbar'
+                )}
+              </div>
+            ) : (
+              <table className="terminal-table">
+                <thead>
+                  <tr>
+                    <th>{tr('类型', 'Type')}</th>
+                    <th>{tr('关键价格点位', 'Levels')}</th>
+                    <th>{tr('预警状态', 'Alert')}</th>
+                    <th>{tr('操作', 'Action')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {session.drawings.map((d: DrawingItem) => {
+                    const isRR = d.type === 'rr_long' || d.type === 'rr_short';
+                    const entryP = d.points[0]?.price ?? 0;
+                    const tpP = d.points[1]?.price ?? 0;
+                    const slP = d.points[2]?.price ?? 0;
+                    const riskD =
+                      d.type === 'rr_long' ? entryP - slP : slP - entryP;
+                    const rewD =
+                      d.type === 'rr_long' ? tpP - entryP : entryP - tpP;
+                    const rrRatio = riskD > 0 ? rewD / riskD : 0;
+
+                    return (
+                      <tr key={d.id}>
+                        <td>
+                          {d.type === 'hline'
+                            ? d.isAlert
+                              ? tr('价格预警线', 'Price Alert')
+                              : tr('水平支撑 / 阻力线', 'S/R Line')
+                            : d.type === 'rr_long'
+                              ? tr('多头盈亏比 (Long R:R)', 'Long R:R')
+                              : d.type === 'rr_short'
+                                ? tr('空头盈亏比 (Short R:R)', 'Short R:R')
+                                : tr('跨周期趋势线', 'Trendline')}
+                        </td>
+                        <td>
+                          {d.type === 'hline'
+                            ? `${fmtPrice(entryP)} ${assetSpec.quoteUnit}`
+                            : isRR
+                              ? `E ${fmtPrice(entryP)} · TP ${fmtPrice(tpP)} · SL ${fmtPrice(slP)}${rrRatio > 0 ? ` (${rrRatio.toFixed(2)}R)` : ''}`
+                              : `${fmtPrice(entryP)} → ${fmtPrice(tpP)}`}
+                        </td>
+                        <td>
+                          {d.type === 'hline' ? (
+                            <button
+                              className="table-inline-btn"
+                              onClick={() => onToggleAlertArm(d.id)}
+                            >
+                              <Bell size={11} />{' '}
+                              {d.isAlert
+                                ? d.alertTriggered
+                                  ? tr('已触发 (点击重新激活)', 'Triggered (Re-arm)')
+                                  : tr('监控中 (触及暂停)', 'Armed (Auto-Pause)')
+                                : tr('设为价格预警', 'Set as Alert')}
+                            </button>
+                          ) : (
+                            '--'
+                          )}
+                        </td>
+                        <td>
+                          <button
+                            className="table-inline-btn danger"
+                            onClick={() => onRemoveDrawing(d.id)}
+                          >
+                            <Trash2 size={12} /> {tr('删除', 'Delete')}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </>
+        )}
+
+        {/* TAB 5: STRUCTURED ECONOMIC CALENDAR */}
+        {activeTab === 'CALENDAR' && session.calendarEnabled && (
+          <>
+            {macroEvents.length === 0 ? (
+              <div className="table-empty">
+                {tr(
+                  '所选历史区间附近无重点收录的美国高星级宏观事件',
+                  'No major US macro releases scheduled in this window'
+                )}
+              </div>
+            ) : (
+              <table className="terminal-table">
+                <thead>
+                  <tr>
+                    <th>{tr('公布时间 (UTC)', 'Release (UTC)')}</th>
+                    <th>{tr('重要性', 'Impact')}</th>
+                    <th>{tr('宏观事件', 'Event')}</th>
+                    <th>{tr('前值', 'Previous')}</th>
+                    <th>{tr('市场预期', 'Forecast')}</th>
+                    <th>{tr('实际公布值', 'Actual')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {macroEvents.map((ev) => {
+                    const isReleased = session.currentClock >= ev.time;
+                    return (
+                      <tr key={ev.id} className={isReleased ? 'macro-released-row' : ''}>
+                        <td>{formatUTC(ev.time)}</td>
+                        <td className="text-warn">{'★'.repeat(ev.impact)}</td>
+                        <td>
+                          <b>{ev.title}</b>
+                        </td>
+                        <td>{ev.previous}</td>
+                        <td>{ev.forecast}</td>
+                        <td>
+                          {isReleased ? (
+                            <strong className="macro-actual-badge">{ev.actual}</strong>
+                          ) : (
+                            <span className="macro-locked-badge">
+                              <Lock size={11} /> {tr('未到公布时刻', 'Pending')}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Edit TP / SL Modal */}
+      {editingTpSl && pos && (
+        <div className="modal-backdrop" onClick={() => setEditingTpSl(false)}>
+          <div className="mini-modal" onClick={(e) => e.stopPropagation()}>
+            <h3>
+              {tr('设置触发式止盈止损', 'Edit Position TP / SL')} (
+              {pos.side === 'LONG' ? tr('多仓', 'Long') : tr('空仓', 'Short')} @{' '}
+              {fmtPrice(pos.entryPrice)})
+            </h3>
+            <p className="mini-modal-sub">
+              {tr(
+                `当前标记价格：${fmtPrice(markPrice)} ${assetSpec.quoteUnit}（留空表示取消，触发后按市价平全仓）`,
+                `Mark price: ${fmtPrice(markPrice)} ${assetSpec.quoteUnit} (leave blank to clear; triggers full market close)`
+              )}
+            </p>
+            <form noValidate onSubmit={handleSaveTpSl}>
+              <div className="mini-field">
+                <label>{tr('止盈触发价 (TP)', 'Take Profit (TP)')}</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={tpInput}
+                  onChange={(e) => setTpInput(e.target.value)}
+                  placeholder={
+                    pos.side === 'LONG'
+                      ? tr(`需高于 ${fmtPrice(markPrice)}`, `Above ${fmtPrice(markPrice)}`)
+                      : tr(`需低于 ${fmtPrice(markPrice)}`, `Below ${fmtPrice(markPrice)}`)
+                  }
+                />
+              </div>
+              <div className="mini-field">
+                <label>{tr('止损触发价 (SL)', 'Stop Loss (SL)')}</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={slInput}
+                  onChange={(e) => setSlInput(e.target.value)}
+                  placeholder={
+                    pos.side === 'LONG'
+                      ? tr(`需低于 ${fmtPrice(markPrice)}`, `Below ${fmtPrice(markPrice)}`)
+                      : tr(`需高于 ${fmtPrice(markPrice)}`, `Above ${fmtPrice(markPrice)}`)
+                  }
+                />
+              </div>
+              {editError && <div className="order-error-msg">{editError}</div>}
+              <div className="mini-modal-actions">
+                <button type="button" onClick={() => setEditingTpSl(false)}>
+                  {tr('取消', 'Cancel')}
+                </button>
+                <button type="submit" className="primary">
+                  {tr('确认保存', 'Save')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Dedicated Limit Close Order Modal */}
+      {limitCloseOpen && pos && (
+        <div className="modal-backdrop" onClick={() => setLimitCloseOpen(false)}>
+          <div className="mini-modal limit-close-modal" onClick={(e) => e.stopPropagation()}>
+            <h3>
+              {tr('挂限价平仓单', 'Place Limit Close Order')} (
+              {pos.side === 'LONG'
+                ? tr('卖出平多', 'Sell Close Long')
+                : tr('买入平空', 'Buy Close Short')}{' '}
+              · Maker 0.02%)
+            </h3>
+            <p className="mini-modal-sub">
+              {tr('开仓均价', 'Entry')} <b>{fmtPrice(pos.entryPrice)}</b> ·{' '}
+              {tr('当前市价', 'Mark')} <b>{fmtPrice(markPrice)}</b> ·{' '}
+              {tr('剩余可挂', 'Remaining')} <b>{maxClosableSize} {assetSpec.baseUnit}</b>
+            </p>
+
+            <form noValidate onSubmit={handleSubmitLimitClose}>
+              <div className="mini-field">
+                <div className="field-top">
+                  <label>
+                    {tr(
+                      `限价平仓价格 (${assetSpec.quoteUnit})`,
+                      `Close Price (${assetSpec.quoteUnit})`
+                    )}
+                  </label>
+                  <div className="quick-price-chips">
+                    <button
+                      type="button"
+                      onClick={() => setLimitClosePriceStr(markPrice.toFixed(assetSpec.priceDecimals))}
+                    >
+                      {tr('当前价', 'Mark')}
+                    </button>
+                    {pos.side === 'LONG' ? (
+                      <>
+                        <button type="button" onClick={() => handleApplyPriceOffsetPct(1)}>
+                          +1%
+                        </button>
+                        <button type="button" onClick={() => handleApplyPriceOffsetPct(2)}>
+                          +2%
+                        </button>
+                        <button type="button" onClick={() => handleApplyPriceOffsetPct(5)}>
+                          +5%
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" onClick={() => handleApplyPriceOffsetPct(-1)}>
+                          -1%
+                        </button>
+                        <button type="button" onClick={() => handleApplyPriceOffsetPct(-2)}>
+                          -2%
+                        </button>
+                        <button type="button" onClick={() => handleApplyPriceOffsetPct(-5)}>
+                          -5%
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="number"
+                  step="any"
+                  value={limitClosePriceStr}
+                  onChange={(e) => {
+                    setLimitClosePriceStr(e.target.value);
+                    setLimitCloseError(null);
+                  }}
+                  placeholder={tr('输入目标平仓价格', 'Enter target close price')}
+                />
+              </div>
+
+              <div className="mini-field">
+                <label>
+                  {tr(
+                    `平仓数量 (${assetSpec.baseUnit}) — 支持分批挂多笔不同价位平仓单`,
+                    `Close Size (${assetSpec.baseUnit}) — supports staggered limit close orders`
+                  )}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={limitCloseSizeStr}
+                  onChange={(e) => {
+                    setLimitCloseSizeStr(e.target.value);
+                    setLimitClosePct(null);
+                    setLimitCloseError(null);
+                  }}
+                  placeholder={tr(`输入平仓 ${assetSpec.baseUnit} 数量`, `Enter ${assetSpec.baseUnit} size`)}
+                />
+                <div className="pct-slider-btns">
+                  {[25, 50, 75, 100].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      className={limitClosePct === pct ? 'active' : ''}
+                      onClick={() => handleSelectLimitClosePct(pct)}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {limitClosePreview && (
+                <div className="limit-close-preview">
+                  <span>
+                    {tr(
+                      `预估成交净盈亏 (已扣 Maker 手续费 ${formatUSDT(limitClosePreview.fee)}):`,
+                      `Est. Net PnL (after ${formatUSDT(limitClosePreview.fee)} Maker fee):`
+                    )}
+                  </span>
+                  <strong className={limitClosePreview.net >= 0 ? 'text-up' : 'text-down'}>
+                    {formatUSDT(limitClosePreview.net, true)} {assetSpec.quoteUnit}
+                  </strong>
+                </div>
+              )}
+
+              {limitCloseError && <div className="order-error-msg">{limitCloseError}</div>}
+
+              <div className="mini-modal-actions">
+                <button type="button" onClick={() => setLimitCloseOpen(false)}>
+                  {tr('取消', 'Cancel')}
+                </button>
+                <button type="submit" className="primary">
+                  {tr('提交限价平仓挂单', 'Place Limit Close')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

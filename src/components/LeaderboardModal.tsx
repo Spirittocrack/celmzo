@@ -1,0 +1,265 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import React, { useCallback, useEffect, useState } from 'react';
+import { Cloud, RefreshCw, ShieldCheck, Trophy, X } from 'lucide-react';
+import {
+  LeaderboardEntry,
+  LeaderboardModeFilter,
+  LeaderboardSort,
+  LeaderboardStorageSource,
+  LeaderboardSymbolFilter,
+  fetchLeaderboard,
+} from '../data/leaderboardService';
+import { SCENARIO_PRESETS } from '../data/scenarios';
+import { ALL_SYMBOLS } from '../data/assets';
+import { useI18n } from '../i18n/I18nContext';
+import { formatLocalFull, formatLocalShort, formatPct } from '../utils/format';
+
+interface LeaderboardModalProps {
+  highlightSessionId?: string;
+  onClose: () => void;
+}
+
+export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
+  highlightSessionId,
+  onClose,
+}) => {
+  const { lang, tr } = useI18n();
+  const [symbolFilter, setSymbolFilter] = useState<LeaderboardSymbolFilter>('ALL');
+  const [mode, setMode] = useState<LeaderboardModeFilter>('ALL');
+  const [scenarioId, setScenarioId] = useState<string>('');
+  const [sortBy, setSortBy] = useState<LeaderboardSort>('return');
+  const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [storage, setStorage] = useState<LeaderboardStorageSource>('postgres');
+  const [loading, setLoading] = useState<boolean>(true);
+
+  const loadBoard = useCallback(async () => {
+    setLoading(true);
+    const res = await fetchLeaderboard({
+      symbol: symbolFilter,
+      mode,
+      scenarioId: mode === 'SCENARIO' ? scenarioId : undefined,
+      sort: sortBy,
+      limit: 50,
+    });
+    setEntries(res.entries);
+    setTotalCount(res.totalCount);
+    setStorage(res.storage);
+    setLoading(false);
+  }, [symbolFilter, mode, scenarioId, sortBy]);
+
+  useEffect(() => {
+    void loadBoard();
+  }, [loadBoard]);
+
+  const storageLabel =
+    storage === 'postgres'
+      ? tr('云端全网实时榜 (Neon Postgres)', 'Live Global Board (Neon Postgres)')
+      : storage === 'redis'
+        ? tr('云端全网实时榜 (Redis)', 'Live Global Board (Redis)')
+        : storage === 'memory'
+          ? tr('云端临时榜', 'Cloud Ephemeral Board')
+          : tr('本地预览榜', 'Local Preview Board');
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="leaderboard-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="settlement-header">
+          <div className="settlement-title">
+            <Trophy size={20} />
+            <div>
+              <h2>{tr('Trader Trainer 全网排行榜', 'Trader Trainer Global Leaderboard')}</h2>
+              <span>
+                <Cloud size={11} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                {storageLabel} · {tr(`共 ${totalCount} 条上榜成绩`, `${totalCount} ranked entries`)}
+              </span>
+            </div>
+          </div>
+          <div className="lb-header-right">
+            <button
+              type="button"
+              className="lb-refresh-btn"
+              onClick={() => void loadBoard()}
+              disabled={loading}
+            >
+              <RefreshCw size={13} className={loading ? 'spin' : ''} /> {tr('刷新', 'Refresh')}
+            </button>
+            <button
+              className="icon-close-btn"
+              onClick={onClose}
+              title={tr('关闭排行榜', 'Close')}
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+
+        {/* Filters & Sort Controls */}
+        <div className="lb-controls-row">
+          <div className="lb-filter-pills">
+            <button
+              type="button"
+              className={symbolFilter === 'ALL' ? 'active' : ''}
+              onClick={() => {
+                setSymbolFilter('ALL');
+                setScenarioId('');
+              }}
+            >
+              {tr('全标的', 'All Assets')}
+            </button>
+            {ALL_SYMBOLS.map((sym) => (
+              <button
+                key={sym}
+                type="button"
+                className={symbolFilter === sym ? 'active' : ''}
+                onClick={() => {
+                  setSymbolFilter(sym);
+                  setScenarioId('');
+                }}
+              >
+                {sym}
+              </button>
+            ))}
+
+            <span className="lb-filter-sep" />
+
+            <button
+              type="button"
+              className={mode === 'ALL' ? 'active' : ''}
+              onClick={() => setMode('ALL')}
+            >
+              {tr('全部模式', 'All Modes')}
+            </button>
+            <button
+              type="button"
+              className={mode === 'RANDOM' ? 'active' : ''}
+              onClick={() => setMode('RANDOM')}
+            >
+              {tr('随机行情', 'Random')}
+            </button>
+            <button
+              type="button"
+              className={mode === 'SCENARIO' ? 'active' : ''}
+              onClick={() => setMode('SCENARIO')}
+            >
+              {tr('经典战役', 'Campaigns')}
+            </button>
+
+            {mode === 'SCENARIO' && (
+              <select
+                className="lb-scenario-select"
+                value={scenarioId}
+                onChange={(e) => setScenarioId(e.target.value)}
+              >
+                <option value="">{tr('全部经典战役', 'All Campaigns')}</option>
+                {SCENARIO_PRESETS.filter(
+                  (p) => symbolFilter === 'ALL' || (p.symbol ?? 'BTCUSDT') === symbolFilter
+                ).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    [{p.symbol ?? 'BTCUSDT'}] {lang === 'en' ? p.titleEn ?? p.title : p.title}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          <div className="lb-sort-pills">
+            <button
+              type="button"
+              className={sortBy === 'return' ? 'active' : ''}
+              onClick={() => setSortBy('return')}
+            >
+              {tr('按收益率', 'By Return')}
+            </button>
+            <button
+              type="button"
+              className={sortBy === 'calmar' ? 'active' : ''}
+              onClick={() => setSortBy('calmar')}
+              title={tr(
+                '按「收益率 / 最大回撤」排序，奖励低回撤稳健交易',
+                'Sorted by Return / Max Drawdown (Calmar Ratio)'
+              )}
+            >
+              <ShieldCheck size={12} /> {tr('按稳健度 (收益/回撤)', 'By Calmar (Ret/DD)')}
+            </button>
+          </div>
+        </div>
+
+        {/* Ranking Table */}
+        <div className="lb-table-scroll">
+          {loading ? (
+            <div className="table-empty">
+              {tr('正在拉取最新排行榜数据...', 'Loading leaderboard...')}
+            </div>
+          ) : entries.length === 0 ? (
+            <div className="table-empty">
+              {tr(
+                '该分类暂无上榜成绩，完成一局训练并在结算页提交用户名即可抢占榜首！',
+                'No entries in this category yet. Finish a session and submit your handle to claim #1!'
+              )}
+            </div>
+          ) : (
+            <table className="terminal-table lb-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 56 }}>{tr('排名', 'Rank')}</th>
+                  <th>{tr('交易员', 'Trader')}</th>
+                  <th>{tr('训练场次 / 模式', 'Session / Mode')}</th>
+                  <th>{tr('总收益率', 'Return')}</th>
+                  <th>{tr('最大回撤', 'Max DD')}</th>
+                  <th>{tr('稳健度', 'Calmar')}</th>
+                  <th>{tr('胜率 (平仓数)', 'Win Rate')}</th>
+                  <th>{tr('盈亏比', 'Payoff')}</th>
+                  <th>{tr('提交时间', 'Submitted')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {entries.map((item, idx) => {
+                  const rank = idx + 1;
+                  const isMine = highlightSessionId && item.id === highlightSessionId;
+                  return (
+                    <tr key={item.id} className={isMine ? 'lb-my-row' : ''}>
+                      <td>
+                        <span className={`rank-badge rank-${rank <= 3 ? rank : 'other'}`}>
+                          {String(rank).padStart(2, '0')}
+                        </span>
+                      </td>
+                      <td>
+                        <strong className="lb-username">{item.username}</strong>
+                        {isMine && <span className="lb-mine-tag">{tr('本局', 'YOU')}</span>}
+                      </td>
+                      <td>
+                        <div className="lb-session-cell">
+                          <span className="lb-sym-pill">{item.symbol ?? 'BTCUSDT'}</span>
+                          <span className={`lb-mode-pill ${item.mode.toLowerCase()}`}>
+                            {item.mode === 'SCENARIO'
+                              ? tr('战役', 'CAMP')
+                              : tr('随机', 'RAND')}
+                          </span>
+                          <span>{item.sessionLabel}</span>
+                        </div>
+                      </td>
+                      <td className={item.returnPct >= 0 ? 'text-up' : 'text-down'}>
+                        <b>{formatPct(item.returnPct)}</b>
+                      </td>
+                      <td className="text-down">-{item.maxDrawdownPct.toFixed(2)}%</td>
+                      <td className="mono-cell">{item.calmarScore.toFixed(2)}</td>
+                      <td>
+                        {item.winRatePct.toFixed(1)}% (
+                        {lang === 'en' ? `${item.closedTradeCount}` : `${item.closedTradeCount}笔`})
+                      </td>
+                      <td>{item.payoffRatio > 0 ? `${item.payoffRatio.toFixed(2)}:1` : '--'}</td>
+                      <td className="lb-time-cell" title={formatLocalFull(item.submittedAt)}>
+                        {formatLocalShort(item.submittedAt)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

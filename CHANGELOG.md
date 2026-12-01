@@ -1,0 +1,115 @@
+# Changelog
+
+All notable changes to **Trader Trainer** will be documented in this file.
+
+## [0.4.0] - 2026-12-18
+
+**Drawing Studio & Post-Trade Trajectory Review** — unified TradingView-style left drawing toolbar, 3 new charting/review tools (**Rectangle Zone**, **Fibonacci Retracement**, **Review Text Notes**), **Entry → Exit Trade Trajectories**, and automated README/Banner syncing.
+
+### Added
+- **Unified TradingView-Style Left Vertical Drawing Rail**:
+  - Moved all charting tools out of the top bar into a crisp 42px Swiss Precision vertical rail (collapses to a sleek horizontal strip on mobile) with zero-delay unclipped bilingual hover cards explaining every tool.
+- **Rectangle Supply/Demand Zones (`RECT`)**:
+  - Click-move-click or drag-to-draw ranges, Order Blocks, and supply/demand zones with percentage height readout, 4-color swatch switcher, draggable corners & body, and cross-timeframe sync.
+- **Fibonacci Retracement (`FIB`)**:
+  - Plots `0 / 0.236 / 0.382 / 0.5 / 0.618 / 0.786 / 1` levels with exact asset-precision prices, golden-pocket (`0.5–0.618`) shading, and draggable anchors.
+- **Review Text Notes (`NOTE`)**:
+  - Click anywhere on the chart to pin a callout note via an inline Obsidian editor (4 tone colors, `Enter` to save, drag to move, double-click to edit — available during replay and post-settlement review).
+- **Trade Trajectory Overlay (`Entry → Exit`)**:
+  - Automatically pairs weighted average entries with partial closes, manual closes, TP, SL, and liquidations into Emerald (profit) / Crimson (loss) dashed trajectory lines with floating net PnL + action badges, toggleable from the left rail.
+- **Automated Documentation Sync**:
+  - Updated `docs/banner.svg` to timeless `MULTI-ASSET REPLAY`, switched README version badges to dynamic GitHub Release badges, and added `scripts/sync-readme.mjs` (`npm run sync:docs`) to auto-generate the supported markets table from `src/data/assets.ts` & `src/data/scenarios.ts`.
+
+## [0.3.2] - 2026-12-18
+
+Added **FTSE China A50 (`CN50`)** market replay with 4 classic China A-share historic campaigns, plus a **two-layer market-scoped Breaking News Wire** with 20+ China historical events.
+
+### Added
+- **FTSE China A50 (`CN50`) Multi-Asset Support**:
+  - Wired Dukascopy `CHIIDXUSD` (`1m / 1h / 1d`, 2017–present, USD-denominated) through `/api/market-data` with Edge CDN immutable caching, automatic point-divisor calibration, weekday break handling & weekend gap execution, and full `CN50` leaderboard filtering + battle-card hashtags.
+  - Upgraded the launcher selector to a balanced **5-column responsive grid** (`BTCUSDT · XAUUSD · US100 · US500 · CN50`).
+  - Added **4 China A50 Historic Campaigns**: `2020 COVID Panic & Post-Holiday V-Reversal`, `2021 Core Blue-Chip Blow-Off Top`, `2022 Oct Capitulation & Sentiment Bottom`, and `2024 924 Policy Short Squeeze & Whiplash` (bringing total campaigns to **24**).
+- **Two-Layer Market-Scoped Breaking News Wire**:
+  - Upgraded `newsWire.ts` with a **Global Macro Layer** (shared across all 5 markets: Fed, tariffs, geopolitics, SVB, Yen carry unwind, DeepSeek, 924 global stimulus) + **Market-Scoped Layer** (`scopes` tagging per asset so China policy, crypto-only events, US tech headlines, and Gold central bank flows never cross-contaminate).
+  - Added 20+ curated bilingual China A-share & PBOC historical events (`2020–2025`) plus era-authentic `CN50` and `XAUUSD` rolling wire templates.
+
+## [0.3.1] - 2026-12-18
+
+Added **S&P 500 (`US500 / SPY`)** market replay with 4 classic historic campaigns, plus local-timezone leaderboard timestamps and a subtle UTC hover hint.
+
+### Added
+- **S&P 500 (`US500 / SPY`) Multi-Asset Support**:
+  - Wired Dukascopy `USA500IDXUSD` (`1m / 1h / 1d`, 2011–present) through `/api/market-data` with Edge CDN immutable caching, automatic point-divisor calibration, Mon–Fri weekend close & Monday gap execution, and full `US500` leaderboard filtering + share card hashtags.
+  - Upgraded the launcher asset selector into a balanced 4-column grid (`BTCUSDT · XAUUSD · US100 · US500`).
+  - Added **4 S&P 500 Historic Campaigns**: `2020 Four Circuit Breakers`, `2022 June CPI Bear Market Plunge`, `2023 SVB Banking Crisis Reversal`, and `2024 Yen Carry Unwind & V-Recovery` (bringing total campaigns to **20**).
+
+### Improved
+- **Local-Timezone Leaderboard & Subtle UTC Hint**:
+  - Global Leaderboard submission timestamps now automatically display in the viewer's local browser timezone (with full timezone offset on hover).
+  - Added a subtle hover `ⓘ` tooltip next to the replay terminal's UTC clock and explicit `Time (UTC)` header on open limit orders.
+  - Simplified homepage footer credit to `by Swen · Trader Trainer v0.3.1`.
+
+## [0.3.0] - 2026-12-17
+
+Synchronized resizable oscillator sub-panes (**Volume**, **MACD**, **RSI**), community Telegram integration, Creator footer, and production API security hardening.
+
+### Added
+- **Optional MACD & RSI Sub-Panes (OFF by default)**:
+  - Toggle `MACD (12, 26, 9)` (DIF, DEA, dynamic expanding/contracting histogram) and Wilder-smoothed `RSI (14)` (`70 / 50 / 30` reference levels) inside the **Indicators** toolbar menu with customizable periods and persisted preferences.
+  - Strictly zero-lookahead calculations synchronized 1:1 with the main candlestick chart (pixel-locked right price scales & bidirectional zoom/scroll sync).
+- **Vertically Draggable Sub-Pane Heights (Volume, MACD & RSI)**:
+  - Upgraded **Volume (VOL)** into its own synchronized sub-pane alongside **MACD** and **RSI**; every sub-pane features a draggable top border (`ns-resize`, touch-supported, double-click to reset) with persisted heights in `localStorage`.
+- **Telegram Community & Creator Footer**:
+  - Added header Telegram Group link on the launcher plus a minimalist Swiss Precision footer (`Built by Swen` · X `@SwenChan` · GitHub · Telegram `@redemptionandy` & Community Group).
+- **Production API Hardening**:
+  - Locked `/api/market-data` and `POST /api/leaderboard` to same-origin requests, added persistent Neon Postgres rate limiting (`2 submissions / min / IP`), row-count capping (`500` entries), and hardened `.gitignore` + README disclaimers.
+
+## [0.2.1] - 2026-12-16
+
+### Improved
+- **Historic Campaigns Market Heading**: Added a dynamic Swiss-style section heading directly above the Historic Campaigns card grid (`BTC CAMPAIGNS · BTCUSDT`, `GOLD CAMPAIGNS · XAUUSD`, `NASDAQ 100 CAMPAIGNS · US100` and localized Chinese equivalents) with campaign count so traders always see at a glance which market they are browsing.
+
+## [0.2.0] - 2026-12-16
+
+Multi-asset expansion (**Spot Gold `XAUUSD`** & **Nasdaq 100 `US100`**), TradingView-grade on-chart order interaction, Risk-Reward (`R:R`) drawing tool, and realistic non-24/7 weekend close/gap execution.
+
+### Added
+- **Multi-Asset Support (`BTCUSDT` · `XAUUSD` · `US100`)**:
+  - New Vercel Serverless proxy (`/api/market-data`) decoding Dukascopy `.bi5` LZMA historical 1m/1h/1d feeds (`lzma-purejs`) with automatic era price-divisor calibration, zero-volume placeholder filtering, Vercel Edge CDN immutable caching (`s-maxage=31536000`), and browser IndexedDB caching.
+  - 3-instrument launcher selector + **8 new Gold & Nasdaq 100 Historic Campaigns** (`2020 COVID Flush`, `2022 Geopolitical Gold Spike`, `2023 SVB Breakout`, `2024 $2,400 ATH`, `2020 US Circuit Breakers`, `2022 Oct CPI Reversal`, `2023 NVDA AI Squeeze`, `2024 Yen Carry Black Monday`).
+  - Dynamic asset precision (`2` decimals for Gold, `1` for BTC/US100) and multi-asset filtering (`BTCUSDT` / `XAUUSD` / `US100`) on the Neon Postgres Global Leaderboard.
+- **TradingView-Style Draggable On-Chart Pills**:
+  - Interactive segmented pills directly on chart price lines for **Position Entry** (live PnL), **TP**, **SL**, and **Open Limit Orders** (opening & Reduce-Only closes), supporting vertical drag-to-modify with live PnL preview, validation/snap-back, anti-overlap staggering, and one-click `×` cancel/clear.
+- **Long / Short Risk-Reward (`R:R`) Position Tool**:
+  - Cross-timeframe (`5m–1w`) green/red R:R position planner with independently draggable TP, SL, Entry, width, and body handles, plus floating `Flip L/S`, `Fill Order` (auto-loads Entry + TP/SL into Order Panel), and `Delete`.
+- **Order Panel Notional `USD/USDT ↔ Base Unit` Switcher**:
+  - Inline `[ USDT | BTC ]` / `[ USD | oz ]` / `[ USD | US100 ]` sizing toggle with automatic quantity conversion and `25% / 50% / 75% / 100%` support.
+- **Non-24/7 Market Hours, Friday Risk Alarm & Monday Gap Execution**:
+  - Silent skip of daily 1-hour weekday rollover pauses.
+  - Centered auto-pausing **Friday Session Alarm Modal** right at Friday market open (~21h ahead of weekend close) so traders have ample reaction time even at `1s = 1h` speed.
+  - Blocking **Weekend Close Confirmation Modal** at Friday close (no last-second bailout/close button; orders locked while closed) and true Monday open gap-through-SL/TP/Liq/Limit execution at `bar.open`.
+- **In-Terminal ZH/EN Language Switcher**:
+  - Compact `中 | EN` toggle in the trading terminal top bar for instant bilingual switching mid-session.
+
+### Fixed
+- Locked desktop terminal top bar to a stable single row (`flex-wrap: nowrap`, fixed Play/Pause width, `tabular-nums` account stats) to eliminate 1-row/2-row layout jumping between paused and playing states.
+
+## [0.1.0] - 2026-12-15
+
+Initial public release of **Trader Trainer** — Zero-Lookahead Historical Market Replay & Trading Discipline Terminal.
+
+### Added
+- **Zero-Lookahead 1m Multi-Timeframe Engine**: Synthesizes live `5m / 15m / 1h / 4h / 1d / 1w` bars from real historical Binance `1m` klines (IndexedDB day-chunk cached + calibrated offline fallback).
+- **Interactive Charting & Technical Analysis**: Single & Dual split-screen synchronized charts, customizable `EMA(X) / MA(X)` periods & colors (`EMA 7/25/99` default), draggable horizontal S/R lines, price alert lines, and TradingView-style ray-extendable trendlines.
+- **U-Margined Perpetual Futures Matching Engine**: Isolated & Cross margin switching with dynamic liquidation recalculation, piecewise-linear `1x–100x` leverage slider, Market/Limit orders (`0.05%` Taker / `0.02%` Maker), staggered Reduce-Only Limit Close orders, intra-bar SL/TP path resolution, and smart auto-pause triggers.
+- **Random Blind Replay & 8 Historic Campaigns**: Random training across `2019–2026` (`3D / 7D / 14D / 30D`) plus 8 landmark BTC regimes (`2019 1025`, `2020 312`, `2020 $20K ATH`, `2021 519`, `2022 LUNA`, `2022 FTX`, `2023 SVB`, `2024 Spot ETF`).
+- **Synchronized Macro Environment & Breaking Wire**: Real-time `FED RATE`, `DXY`, `NASDAQ`, and `S&P 500` snapshots + interactive charts, optional zero-lookahead US Economic Calendar (`CPI / NFP / FOMC`), and exogenous Breaking News Wire.
+- **Settlement Review, PNG Battle Cards & Global Leaderboard**: Full KPI suite, equity curve, click-to-jump execution markers, `1200×675` PNG battle card preview & direct X/Instagram sharing, and Neon Serverless Postgres global leaderboard (Return % & Calmar ratio).
+- **Full Desktop & Mobile Responsive Layout**: Dedicated mobile top macro/news banners, full-screen chart, and slide-up trade/account drawers.
+- **Full ZH/EN Bilingual Localization**: Native English & Simplified Chinese with dedicated `/en` and `/zh` entry paths and subdomain auto-detection.
+- **Runtime Stability & CI**: Global React `ErrorBoundary` recovery guard, 10 Vitest unit/API tests, and GitHub Actions CI.
+
+
+---
+
+📡 daily picks: [https://194-242-56-10.sslip.io/m/gh](https://194-242-56-10.sslip.io/m/gh)

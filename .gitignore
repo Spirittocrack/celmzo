@@ -1,0 +1,13 @@
+# 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+node_modules/
+dist/
+.DS_Store
+*.local
+*.tsbuildinfo
+.vite/
+.env
+.env.*
+!.env.example
+.vercel/
+*.pem
+*.key
